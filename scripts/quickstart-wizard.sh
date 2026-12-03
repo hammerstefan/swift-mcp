@@ -363,7 +363,13 @@ run_wizard() {
   [[ -n ${SWIFT_MCP_OPENRC:-} ]] || ask SWIFT_MCP_OPENRC 'Path to your protected OpenStack RC file:' || fail 'OpenStack RC file path was not provided.'
   [[ -n ${SWIFT_MCP_CONTAINERS:-} ]] || ask SWIFT_MCP_CONTAINERS 'Container names (comma-separated or JSON array):' || fail 'Container allowlist was not provided.'
   [[ -n ${SWIFT_MCP_OPENRC:-} && -n ${SWIFT_MCP_CONTAINERS:-} ]] || fail 'Both Swift settings are required.'
-  export SWIFT_MCP_OPENRC SWIFT_MCP_CONTAINERS
+  if [[ -z ${SWIFT_MCP_RATE_LIMIT:-} ]]; then
+    local default_rate_limit=60
+    ask SWIFT_MCP_RATE_LIMIT "Requests per caller key per minute [$default_rate_limit]:" ||
+      fail 'Rate limit input was not provided.'
+    SWIFT_MCP_RATE_LIMIT=${SWIFT_MCP_RATE_LIMIT:-$default_rate_limit}
+  fi
+  export SWIFT_MCP_OPENRC SWIFT_MCP_CONTAINERS SWIFT_MCP_RATE_LIMIT
 
   PROJECT_DIR="$ROOT/quickstart"
   exec {quickstart_lock}<"$PROJECT_DIR" || fail 'Could not lock the quickstart Workshop.'

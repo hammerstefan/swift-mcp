@@ -72,12 +72,14 @@ reports an existing tunnel or token connection, inspect it with
 who is using it.
 
 Have your RC file path and container name ready. The wizard prompts for
-both and uses your answers for this run only. To skip those prompts, set the
-variables **before** launching it. Replace both examples with your own values:
+both and for the rate limit, and uses your answers for this run only. To skip
+the prompts, set these variables **before** launching it. Replace the RC file
+path and container name with your own values:
 
 ```sh
 export SWIFT_MCP_OPENRC="$HOME/test-swift.rc"
 export SWIFT_MCP_CONTAINERS='["my-container"]'
+export SWIFT_MCP_RATE_LIMIT=60
 ```
 
 Start the wizard:
@@ -87,7 +89,8 @@ just quickstart
 ```
 
 1. Confirm the session. If prompted for containers, enter one name, a
-   comma-separated list, or a JSON array.
+   comma-separated list, or a JSON array. At the rate-limit prompt, press Enter
+   for 60 requests per caller key per minute, or enter a positive integer.
 2. The wizard checks your saved Copilot token with GitHub. If there is no
    token, it opens the token form; if GitHub rejects the token, it offers to
    open the form for a replacement. Follow the instructions and paste the new

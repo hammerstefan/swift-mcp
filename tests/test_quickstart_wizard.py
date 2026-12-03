@@ -44,7 +44,7 @@ if name == "uv":
     (target / "python").symlink_to(os.environ["FAKE_COMMAND"])
 elif name == "python":
     if args[1] == "swift_read_only_mcp.key_management":
-        event("server")
+        event("server", rate_limit=os.environ.get("SWIFT_MCP_RATE_LIMIT"))
         if failure == "server-start":
             sys.exit(1)
         (state / "server-pid").write_text(str(os.getpid()))
@@ -248,6 +248,7 @@ def fake_environment(tmp_path):
         "FAKE_WIZARD": str(wizard),
         "SWIFT_MCP_OPENRC": "/protected/test.rc",
         "SWIFT_MCP_CONTAINERS": '["test"]',
+        "SWIFT_MCP_RATE_LIMIT": "60",
         "OS_PASSWORD": "private-swift-password",
     }
     try:
@@ -430,9 +431,12 @@ def test_browser_does_not_hold_lock_after_wizard_is_killed(fake_environment):
 
 def test_one_shot_stops_workshop_and_cleans_temporary_environment(fake_environment):
     env, state, temporary = fake_environment
+    env["SWIFT_MCP_RATE_LIMIT"] = "75"
     result = run_wizard(env)
     assert result.returncode == 0, result.stderr
     logged = events(state)
+    server = next(event for event in logged if event["command"] == "server")
+    assert server["rate_limit"] == "75"
     commands = [event["command"] for event in logged]
     assert commands.index("workshop-launch") < commands.index("workshop-run")
     assert commands.index("workshop-run") < commands.index("workshop-stop")
@@ -466,16 +470,40 @@ def test_temporary_session_decline_or_eof_cancels(fake_environment, answer):
     assert list(temporary.iterdir()) == []
 
 
-def test_missing_swift_settings_are_prompted_and_not_persisted(fake_environment):
+@pytest.mark.parametrize(("entered_rate", "expected_rate"), [("", "60"), ("90", "90")])
+def test_missing_swift_settings_are_prompted_and_not_persisted(
+    fake_environment, entered_rate, expected_rate
+):
     env, state, temporary = fake_environment
     del env["SWIFT_MCP_OPENRC"]
     del env["SWIFT_MCP_CONTAINERS"]
-    result = run_wizard(env, '\ny\n/protected/prompted.rc\n["prompted"]\n')
+    del env["SWIFT_MCP_RATE_LIMIT"]
+    result = run_wizard(env, f'\ny\n/protected/prompted.rc\n["prompted"]\n{entered_rate}\n')
     assert result.returncode == 0, result.stderr
-    validation = next(event for event in events(state) if event["command"] == "helper-validate")
+    logged = events(state)
+    validation = next(event for event in logged if event["command"] == "helper-validate")
     assert validation["rc"] == "/protected/prompted.rc"
     assert validation["containers"] == '["prompted"]'
+    server = next(event for event in logged if event["command"] == "server")
+    assert server["rate_limit"] == expected_rate
     assert list(temporary.iterdir()) == []
+
+
+def test_invalid_rate_limit_stops_before_server_or_workshop(fake_environment, tmp_path):
+    env, state, _ = fake_environment
+    rc = tmp_path / "swift.rc"
+    rc.write_text("OS_AUTH_TOKEN='test-token'\nOS_STORAGE_URL='https://storage.example/v1/test'\n")
+    rc.chmod(0o600)
+    env.update(SWIFT_MCP_OPENRC=str(rc), REAL_VALIDATE="1")
+    del env["SWIFT_MCP_RATE_LIMIT"]
+
+    result = run_wizard(env, "\ny\n0\n")
+
+    assert result.returncode != 0
+    assert "SWIFT_MCP_RATE_LIMIT must be a positive integer" in result.stderr
+    assert not {"helper-token-status", "server", "workshop-launch"} & {
+        event["command"] for event in events(state)
+    }
 
 
 @pytest.mark.parametrize(
@@ -895,6 +923,7 @@ def test_token_setup_failures_explain_the_error_without_disclosing_token(
     [
         ("SWIFT_MCP_OPENRC", "\ny\n", "OpenStack RC file path was not provided"),
         ("SWIFT_MCP_CONTAINERS", "\ny\n", "Container allowlist was not provided"),
+        ("SWIFT_MCP_RATE_LIMIT", "\ny\n", "Rate limit input was not provided"),
         ("TOKEN", "\ny\n", "Copilot token was not provided"),
     ],
 )
