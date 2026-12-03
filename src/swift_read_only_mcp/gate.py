@@ -2,10 +2,14 @@
 
 import asyncio
 import logging
+import math
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
 
 from generateapikey.integrations import APIKeyAuth, AuthError
 from generateapikey.keystore import KeyStore
-from generateapikey.mfa import AttemptLimiter
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -21,6 +25,51 @@ _SECURITY_HEADERS = [
     (b"referrer-policy", b"no-referrer"),
     (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
 ]
+
+
+class _FixedWindowRateLimiter:
+    """Thread-safe fixed-window limiter that reports its retry delay."""
+
+    def __init__(
+        self,
+        max_attempts: int,
+        window: float,
+        max_keys: int,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        if max_attempts < 1 or window <= 0 or max_keys < 1:
+            raise ValueError("max_attempts, window and max_keys must be positive.")
+        self.max_attempts = max_attempts
+        self.window = window
+        self.max_keys = max_keys
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, tuple[int, float]] = OrderedDict()
+
+    def _purge(self, now: float) -> None:
+        while self._entries:
+            _, (_, started) = next(iter(self._entries.items()))
+            if now - started < self.window:
+                break
+            self._entries.popitem(last=False)
+
+    def hit(self, key: str) -> int | None:
+        """Record an allowed hit, or return the whole-second retry delay."""
+        with self._lock:
+            now = self._clock()
+            self._purge(now)
+            entry = self._entries.get(key)
+            if entry is not None:
+                count, started = entry
+                if count >= self.max_attempts:
+                    return max(1, math.ceil(self.window - (now - started)))
+                self._entries[key] = (count + 1, started)
+                return None
+
+            self._entries[key] = (1, now)
+            while len(self._entries) > self.max_keys:
+                self._entries.popitem(last=False)
+            return None
 
 
 class _BodyTooLarge(Exception):
@@ -41,10 +90,10 @@ class CallerKeyGate:
         self.max_concurrency = MAX_CONCURRENT_REQUESTS
         self.request_timeout = REQUEST_TIMEOUT_SECONDS
         self.active_requests = 0
-        self.rate = AttemptLimiter(max_attempts=rate_limit, window=60, max_keys=4096)
+        self.rate = _FixedWindowRateLimiter(max_attempts=rate_limit, window=60, max_keys=4096)
         # Every caller arrives through the tunnel from the same loopback address,
         # so a per-IP limit would be one shared limit anyway. Keep it explicitly global.
-        self.unauthenticated_rate = AttemptLimiter(
+        self.unauthenticated_rate = _FixedWindowRateLimiter(
             max_attempts=rate_limit * UNAUTHENTICATED_RATE_MULTIPLIER, window=60, max_keys=1
         )
         self.allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
@@ -84,8 +133,10 @@ class CallerKeyGate:
                 }
             await send(message)
 
-        async def reject(status_code: int, error: str) -> None:
-            await JSONResponse({"error": error}, status_code=status_code)(
+        async def reject(
+            status_code: int, error: str, headers: dict[str, str] | None = None
+        ) -> None:
+            await JSONResponse({"error": error}, status_code=status_code, headers=headers)(
                 scope, receive, secure_send
             )
 
@@ -115,34 +166,35 @@ class CallerKeyGate:
         finally:
             self.active_requests -= 1
 
-    async def _check(self, scope: Scope) -> tuple[int, str] | None:
+    async def _check(self, scope: Scope) -> tuple[int, str, dict[str, str] | None] | None:
         connection = HTTPConnection(scope)
         if connection.headers.get("host", "") not in self.allowed_hosts:
-            return 421, "Invalid host"
+            return 421, "Invalid host", None
         origin = connection.headers.get("origin")
         if origin is not None and origin not in self.allowed_origins:
-            return 403, "Invalid origin"
-        if not self.unauthenticated_rate.hit("all"):
-            return 429, "Rate limit exceeded"
+            return 403, "Invalid origin", None
+        if self.unauthenticated_rate.hit("all") is not None:
+            return 429, "Rate limit exceeded", {"Retry-After": "60"}
         content_length = connection.headers.get("content-length")
         if content_length is not None:
             try:
                 declared_length = int(content_length)
             except ValueError:
-                return 400, "Invalid request length"
+                return 400, "Invalid request length", None
             if declared_length < 0:
-                return 400, "Invalid request length"
+                return 400, "Invalid request length", None
             if declared_length > MAX_REQUEST_BODY_BYTES:
-                return 413, "Request body too large"
+                return 413, "Request body too large", None
         try:
             record = await self.auth.aauthenticate(connection.headers.get("X-API-Key"))
         except AuthError:
-            return 401, "Unauthorized"
+            return 401, "Unauthorized", None
         except Exception:
             logging.getLogger(__name__).exception("MCP caller authentication failed")
-            return 503, "Authentication service unavailable"
-        if not self.rate.hit(str(record.id)):
-            return 429, "Rate limit exceeded"
+            return 503, "Authentication service unavailable", None
+        retry_after = self.rate.hit(str(record.id))
+        if retry_after is not None:
+            return 429, "Rate limit exceeded", {"Retry-After": str(retry_after)}
         return None
 
 

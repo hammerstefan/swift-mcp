@@ -8,7 +8,23 @@ from generateapikey.keystore import KeyStore
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from swift_read_only_mcp.gate import _FixedWindowRateLimiter
 from swift_read_only_mcp.server import create_app
+
+
+def test_fixed_window_rate_limiter_reports_retry_delay():
+    now = 100.0
+    limiter = _FixedWindowRateLimiter(max_attempts=2, window=60, max_keys=2, clock=lambda: now)
+
+    assert limiter.hit("caller") is None
+    assert limiter.hit("caller") is None
+    assert limiter.hit("caller") == 60
+
+    now = 159.1
+    assert limiter.hit("caller") == 1
+
+    now = 160.0
+    assert limiter.hit("caller") is None
 
 
 def test_missing_caller_key_cannot_list_tools(tmp_path, monkeypatch):
@@ -319,7 +335,7 @@ def test_caller_rate_limit_rejects_excess_requests(tmp_path, monkeypatch):
         monkeypatch.setenv(name, value)
 
     with TestClient(create_app(), base_url="http://127.0.0.1:8000") as client:
-        statuses = [
+        responses = [
             client.post(
                 "/mcp",
                 json={
@@ -339,11 +355,32 @@ def test_caller_rate_limit_rejects_excess_requests(tmp_path, monkeypatch):
                     "Mcp-Method": "tools/list",
                     "X-API-Key": str(key),
                 },
-            ).status_code
+            )
             for i in range(3)
         ]
 
-    assert statuses == [200, 200, 429]
+    assert [response.status_code for response in responses] == [200, 200, 429]
+    assert 1 <= int(responses[-1].headers["Retry-After"]) <= 60
+
+
+def test_global_rate_limit_includes_retry_after(tmp_path, monkeypatch):
+    database = tmp_path / "workshops.db"
+    with KeyStore(str(database), pepper="test-pepper", touch=False) as store:
+        store.create("workshop-one", prefix="smcp", min_entropy=128)
+    for name, value in {
+        "SWIFT_MCP_KEY_DB": str(database),
+        "SWIFT_MCP_KEY_PEPPER": "test-pepper",
+        "SWIFT_MCP_RATE_LIMIT": "1",
+        "OS_AUTH_TOKEN": "fixture-swift-token",
+        "OS_STORAGE_URL": "http://127.0.0.1:8080/v1/AUTH_test",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    with TestClient(create_app(), base_url="http://127.0.0.1:8000") as client:
+        responses = [client.post("/mcp") for _ in range(11)]
+
+    assert [response.status_code for response in responses] == [401] * 10 + [429]
+    assert responses[-1].headers["Retry-After"] == "60"
 
 
 def test_complete_keystone_v3_password_mode_starts(tmp_path, monkeypatch):
