@@ -380,7 +380,39 @@ def test_global_rate_limit_includes_retry_after(tmp_path, monkeypatch):
         responses = [client.post("/mcp") for _ in range(11)]
 
     assert [response.status_code for response in responses] == [401] * 10 + [429]
-    assert responses[-1].headers["Retry-After"] == "60"
+    assert 1 <= int(responses[-1].headers["Retry-After"]) <= 60
+
+
+def test_global_rate_limit_reports_remaining_window(tmp_path, monkeypatch):
+    from swift_read_only_mcp import gate
+
+    now = 100.0
+
+    class ClockedLimiter(_FixedWindowRateLimiter):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs, clock=lambda: now)
+
+    monkeypatch.setattr(gate, "_FixedWindowRateLimiter", ClockedLimiter)
+    database = tmp_path / "workshops.db"
+    with KeyStore(str(database), pepper="test-pepper", touch=False) as store:
+        store.create("workshop-one", prefix="smcp", min_entropy=128)
+    for name, value in {
+        "SWIFT_MCP_KEY_DB": str(database),
+        "SWIFT_MCP_KEY_PEPPER": "test-pepper",
+        "SWIFT_MCP_RATE_LIMIT": "1",
+        "OS_AUTH_TOKEN": "fixture-swift-token",
+        "OS_STORAGE_URL": "http://127.0.0.1:8080/v1/AUTH_test",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    with TestClient(create_app(), base_url="http://127.0.0.1:8000") as client:
+        for _ in range(10):
+            assert client.post("/mcp").status_code == 401
+        now = 145.5
+        response = client.post("/mcp")
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "15"
 
 
 def test_complete_keystone_v3_password_mode_starts(tmp_path, monkeypatch):

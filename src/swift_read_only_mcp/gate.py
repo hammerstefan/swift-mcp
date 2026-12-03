@@ -173,8 +173,9 @@ class CallerKeyGate:
         origin = connection.headers.get("origin")
         if origin is not None and origin not in self.allowed_origins:
             return 403, "Invalid origin", None
-        if self.unauthenticated_rate.hit("all") is not None:
-            return 429, "Rate limit exceeded", {"Retry-After": "60"}
+        shared_retry_after = self.unauthenticated_rate.hit("all")
+        if shared_retry_after is not None:
+            return 429, "Rate limit exceeded", {"Retry-After": str(shared_retry_after)}
         content_length = connection.headers.get("content-length")
         if content_length is not None:
             try:

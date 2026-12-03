@@ -167,10 +167,9 @@ For each retry, add a random delay between zero and one second as jitter.
 | Resource exceeds byte limit | Use `read_object` for an approved range instead of repeating the resource read. |
 | Generic Swift read/listing failure or invalid/incomplete backend response | Report the operation and safe error. These errors do not establish a missing object or a transient condition. |
 
-The gate sends `Retry-After` on both 429 paths. For a per-key limit, it reports
-the remaining fixed-window delay. For the shared global limit, it reports 60
-seconds so the header does not disclose the exact timing of other callers'
-traffic. A 429 can reflect either limit.
+The gate sends `Retry-After` on both 429 paths. For both the per-key limit and
+the shared global limit, it reports the remaining fixed-window delay in whole
+seconds. A 429 can reflect either limit.
 If throttling or unavailability persists after the retry budget, stop and report the blocker.
 Do not continue with other calls to test whether the limit disappeared.
 
