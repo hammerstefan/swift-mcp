@@ -84,6 +84,13 @@ def run_serve(env):
     )
 
 
+def test_serve_script_parses():
+    result = subprocess.run(
+        ["bash", "-n", str(SCRIPT)], text=True, capture_output=True, timeout=5, check=False
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_serve_prepares_missing_key_before_starting_server(serve_environment):
     env, state = serve_environment
     result = run_serve(env)
