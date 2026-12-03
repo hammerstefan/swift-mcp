@@ -5,11 +5,11 @@ OpenStack Swift: list containers and objects, inspect metadata, and read object 
 server runs on your host and keeps the Swift credentials there. A client in a
 container Workshop connects through a local tunnel with its own caller key.
 
-| Goal | Guide and project | Workshop name |
-| --- | --- | --- |
-| Make your first Swift call with Copilot and an OpenStack RC file | [Guided quickstart](docs/quickstart.md) in `quickstart/` | `swift-mcp-quickstart` |
-| Set up the host server and connect Copilot yourself | [Manual setup below](#before-you-start) using `validation/copilot/` | `swift-validation` |
-| Connect Swift MCP to your own Workshop | [Connect an existing Workshop](#connect-an-existing-workshop) | Your Workshop's `name` |
+| Goal                                                             | Guide and project                                                   | Workshop name          |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------- |
+| Make your first Swift call with Copilot and an OpenStack RC file | [Guided quickstart](docs/quickstart.md) in `quickstart/`            | `swift-mcp-quickstart` |
+| Set up the host server and connect Copilot yourself              | [Manual setup below](#before-you-start) using `validation/copilot/` | `swift-validation`     |
+| Connect Swift MCP to your own Workshop                           | [Connect an existing Workshop](#connect-an-existing-workshop)       | Your Workshop's `name` |
 
 Copilot CLI connectivity through the validation Workshop has been verified.
 
@@ -212,6 +212,10 @@ Copilot to GitHub. The MCP caller key authenticates Copilot to Swift MCP.
 
 ### Pass the caller key to Copilot
 
+The bundled Copilot action takes the Swift MCP key per command. Its connected
+`github-token` plug is for GitHub only. For a client in your own Workshop,
+see [the two delivery options](#choose-how-to-deliver-the-caller-key).
+
 Replace `42` with the active `key_id` from [caller-key setup](#2-create-or-find-a-caller-key).
 Turn off shell tracing before retrieving the key. `--env` takes the variable's **name**:
 
@@ -265,50 +269,67 @@ server running.
 
 ### Add and connect the tunnel
 
-In your Workshop project, edit its definition (for example, `workshop.yaml`
-or `.workshop/my-workshop.yaml`). Merge the following into the existing `sdks`
-list. Add the slot under `system` and the plug under one non-`system` SDK;
-replace `my-sdk` with its name. Keep the existing SDK settings and don't add
-a second entry for the same SDK.
+Run these steps **on the host, from your own Workshop project root**. They add
+a dedicated `mcp-tunnel` SDK alongside any SDKs you already use. It provides
+only a network connection: it does not install an MCP client or supply a caller key.
 
-```yaml
-sdks:
-  - name: system
-    slots:
-      swift-mcp:
-        interface: tunnel
-        endpoint: 127.0.0.1:8000  # Swift MCP on the host
-  - name: my-sdk
-    plugs:
-      swift-mcp:
-        interface: tunnel
-        endpoint: 127.0.0.1:8000  # Where the client connects inside the Workshop
-```
+1. **Create the Workshop end of the tunnel.** Paste this block to create
+   `.workshop/mcp-tunnel/sdk.yaml`. If the directory already exists, the block
+   stops without overwriting it; compare its `sdk.yaml` with the contents below.
 
-If the Workshop has no non-`system` SDK, create `.workshop/mcp-tunnel/sdk.yaml`
-with just `name: mcp-tunnel` and use `project-mcp-tunnel` in place of `my-sdk`
-in the YAML. This SDK only holds the tunnel plug; it doesn't install a client.
-In Workshop command references, use the bare SDK name (`mcp-tunnel`, without
-`project-`).
+   ```sh
+   mkdir -p .workshop && mkdir .workshop/mcp-tunnel && cat > .workshop/mcp-tunnel/sdk.yaml <<'YAML'
+   name: mcp-tunnel
+   plugs:
+     swift-mcp:
+       interface: tunnel
+       endpoint: 127.0.0.1:8000
+   YAML
+   ```
 
-If port `8000` is in use, set `SWIFT_MCP_PORT` before starting the server and
-use the same free port on both loopback endpoints and in the client URL.
-The server checks the HTTP `Host` header against its listening port.
+2. **Add the host end and include the new SDK.** Open your existing Workshop
+   definition (`workshop.yaml` or `.workshop/my-workshop.yaml`). Find `sdks:`
+   and its `- name: system` entry. Under that entry's `slots:`, add `swift-mcp`
+   alongside any existing slots. Create `system` or `slots:` only if missing.
+   Append `- name: project-mcp-tunnel` to the same `sdks:` list. The result
+   should include the lines below; keep your other SDKs, slots, and settings.
 
-From your Workshop's project directory, run `workshop launch my-workshop` if
-it hasn't been launched. Otherwise, run `workshop refresh my-workshop` to apply
-the change; start it first with `workshop start my-workshop` if it's stopped.
-Replace `my-workshop` and `my-sdk` with your Workshop and bare SDK names, then
-connect explicitly if the tunnel isn't already connected:
+   ```yaml
+   sdks:
+     - name: system
+       slots:
+         swift-mcp:
+           interface: tunnel
+           endpoint: 127.0.0.1:8000
+     - name: project-mcp-tunnel
+   ```
 
-```sh
-workshop connect my-workshop/my-sdk:swift-mcp :swift-mcp
-workshop connections my-workshop
-```
+   `project-mcp-tunnel` tells Workshop to load `.workshop/mcp-tunnel/`.
+   Use the bare name `mcp-tunnel` in commands. If port `8000` is in use, set
+   `SWIFT_MCP_PORT` before starting the server and use that port in both YAML
+   files and the client URL. The server checks `Host` against its listening port.
 
-Check that `connections` shows the tunnel as `manual`. A `connections:` entry
-in the definition doesn't connect this tunnel. Reconnect after changing either
-endpoint and refreshing, or after `workshop restore`.
+3. **Apply the definition.** Replace `my-workshop` with the `name` from your
+   Workshop definition. Choose the command for its current state:
+
+   | Workshop state | Run on the host |
+   | --- | --- |
+   | Never launched | `workshop launch my-workshop` |
+   | Running | `workshop refresh my-workshop` |
+   | Stopped | `workshop start my-workshop && workshop refresh my-workshop` |
+
+4. **Connect and check the tunnel.** A `connections:` entry cannot make this
+   host-service connection. Run:
+
+   ```sh
+   workshop connect my-workshop/mcp-tunnel:swift-mcp my-workshop/system:swift-mcp
+   workshop connections my-workshop
+   ```
+
+   Look for a `tunnel` row from `my-workshop/mcp-tunnel:swift-mcp` to
+   `my-workshop/system:swift-mcp` marked `manual`. If that row already exists,
+   skip the `connect` command. Reconnect after changing either endpoint and
+   refreshing, or after `workshop restore`.
 
 ### Configure and verify the client
 
@@ -319,6 +340,16 @@ For example, in [OpenCode](https://opencode.ai/docs/mcp-servers/#remote), set th
 header value to `{env:SWIFT_MCP_CALLER_KEY}` and set `oauth` to `false`.
 Do not put the key itself in configuration files or command arguments.
 
+#### Choose how to deliver the caller key
+
+| Delivery method | When to use it | Who gets access |
+| --- | --- | --- |
+| Per-command `--env` | One-off runs, or an SDK without a caller-key plug. Repeat the host lookup each run. | Workshop passes the variable to the launched client, which can pass it to its children. Separate invocations do not inherit it. |
+| Connected `secret` plug | Repeated runs in a trusted Workshop with an SDK that declares a plug for this key. | **Any process in that Workshop** can request the key while connected, even when the client is not running. |
+
+#### Option 1: Pass the key to one command
+
+No secret plug or slot is needed. Give `--env` only the variable **name**.
 From your Workshop's project directory **on the host**, in the unlocked keyring
 session, replace `42` with the active key ID, `my-workshop` with your Workshop
 name, and `your-mcp-client` with the command that starts your client:
@@ -338,9 +369,64 @@ name, and `your-mcp-client` with the command that starts your client:
 )
 ```
 
-The tunnel only provides network access. The client and its child processes
-can read the caller key during this run. Keep both tunnel endpoints on loopback
-and share only data approved for the client's model provider.
+#### Option 2: Connect a Workshop secret
+
+Check your non-`system` SDK's documentation for a `secret` plug intended for
+the Swift MCP caller key. Use its documented plug name; if it has no such
+plug, use option 1. In the Workshop definition, add this slot alongside the
+tunnel under the existing `system` SDK's `slots:`. Replace `my-workshop` and
+`42` with the Workshop name and active key ID; keep the ID quoted:
+
+```yaml
+swift-caller-key:
+  interface: secret
+  attributes:
+    service: swift-mcp
+    purpose: caller
+    workshop: my-workshop
+    key-id: "42"
+```
+
+These are lookup attributes, not the key. They must match exactly one item
+in the host's unlocked default keyring collection. `swift-mcp-keys` already
+stored it there; don't copy the key into another item or into the YAML.
+
+Launch or refresh the Workshop. On the host, replace `my-sdk` and `my-plug`
+below with the bare SDK name and its declared plug name. Connect the plug by
+hand; a `connections:` entry does not grant secret access:
+
+```sh
+workshop connect my-workshop/my-sdk:my-plug :swift-caller-key
+workshop connections my-workshop
+```
+
+Check that the `secret` row shows `manual`. Connecting permits lookups; it
+doesn't set an environment variable. If your SDK's launcher retrieves the key
+for the client, use that launcher. Otherwise, start the client from the host
+with this wrapper. The quoted shell code runs **inside** the Workshop and
+captures the lookup without printing it:
+
+```sh
+workshop exec my-workshop -- sh -c '
+  set +x
+  SWIFT_MCP_CALLER_KEY="$(workshopctl get-secret my-sdk.my-plug)" || exit 1
+  [ -n "$SWIFT_MCP_CALLER_KEY" ] || exit 1
+  export SWIFT_MCP_CALLER_KEY
+  exec your-mcp-client
+'
+```
+
+Workshop looks up the key on each request. When [rotating the key](docs/key-management.md#routine-rotation),
+update `key-id`, refresh, reconnect the plug, and restart the client with the
+replacement. Disconnect the plug when it's no longer needed:
+`workshop disconnect my-workshop/my-sdk:my-plug`. This stops new lookups;
+it cannot withdraw a key a process has already read. See Workshop's
+[guide to providing secrets](https://ubuntu.com/workshop/docs/how-to/develop-with-workshops/provide-secrets.md).
+
+#### Verify the client with either method
+
+Keep both tunnel endpoints on loopback and share only data approved for the
+client's model provider.
 
 Call `get_container_stats` on an allowed container and check the tool result
 for `object_count` and `bytes_used`. `list_containers` alone can succeed without
@@ -348,7 +434,7 @@ contacting Swift. If the client can't connect, check the tunnel and server;
 if it reports HTTP 401, check the key ID and header without printing the key.
 
 When you're done, exit the client and disconnect the tunnel with
-`workshop disconnect my-workshop/my-sdk:swift-mcp`. To retire the Workshop's
+`workshop disconnect my-workshop/mcp-tunnel:swift-mcp`. To retire the Workshop's
 access or respond to a suspected leak, [revoke its key](docs/key-management.md#revoke-a-caller-key).
 
 ## Available tools and limits
