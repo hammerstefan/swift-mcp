@@ -12,3 +12,7 @@ quickstart-serve:
 # Run Copilot in the quickstart Workshop using the caller key identified by KEY_ID.
 quickstart-copilot:
     exec bash scripts/quickstart-copilot.sh
+
+# Disconnect the quickstart token and tunnel and stop the quickstart Workshop.
+quickstart-stop:
+    exec bash scripts/quickstart-stop.sh

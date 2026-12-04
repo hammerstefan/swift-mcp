@@ -66,7 +66,7 @@ the keyring password in the dialog.
 
 The wizard launches `swift-mcp-quickstart` on first use and reuses the stopped
 Workshop on later runs. If it is running, finish your work and run
-`workshop -p quickstart stop` before starting the wizard. If the wizard
+`just quickstart-stop` before starting the wizard. If the wizard
 reports an existing tunnel or token connection, inspect it with
 `workshop -p quickstart connections`. Leave it alone if you cannot identify
 who is using it.
@@ -206,7 +206,8 @@ for this run only. [Verify one Swift tool call](#verify-one-swift-tool-call).
 1. Exit Copilot in terminal 2.
 2. Press `Ctrl+C` in terminal 1 to stop Swift MCP and disconnect the token
    and tunnel.
-3. In terminal 2, run `workshop -p quickstart stop`. This keeps the Workshop
+3. In terminal 2, run `just quickstart-stop`. It disconnects any remaining
+   quickstart token or tunnel and stops the Workshop. This keeps the Workshop
    for your next run.
 
 ## Troubleshooting
@@ -264,16 +265,15 @@ commands from the repository root.
    workshop -p quickstart tasks 42
    ```
 
-3. If the quickstart token or tunnel is still connected, disconnect only the
-   connections still listed for this run:
+3. Disconnect the quickstart token and tunnel if they are still connected,
+   and stop the Workshop if it is still running:
 
    ```sh
-   workshop -p quickstart disconnect swift-mcp-quickstart/copilot:github-token
-   workshop -p quickstart disconnect swift-mcp-quickstart/copilot:swift-mcp
+   just quickstart-stop
    ```
 
-4. If the Workshop from your run is still running, run `workshop -p quickstart stop`.
-   This preserves files in both the project and the container.
+   This preserves files in both the project and the container. It refuses to
+   run while a guided quickstart session is active.
 
 Older wizard versions saved separate projects under
 `~/.local/share/swift-mcp/quickstarts/`. This wizard leaves those projects
